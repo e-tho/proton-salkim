@@ -1,0 +1,99 @@
+From: e-tho <128100160+e-tho@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 04:34:10 +0100
+Subject: [PATCH] upscalers: Copy custom OptiScaler providers after setup
+
+---
+ tests/test_optiscaler.py | 48 ++++++++++++++++++++++++++++++++++++++--
+ upscalers.py             |  8 +++++++
+ 2 files changed, 54 insertions(+), 2 deletions(-)
+
+diff --git a/tests/test_optiscaler.py b/tests/test_optiscaler.py
+index fa6603d..a3d56c7 100644
+--- a/tests/test_optiscaler.py
++++ b/tests/test_optiscaler.py
+@@ -90,10 +90,10 @@ class OptiscalerTests(unittest.TestCase):
+     def setup(self, version='nightly', env=None):
+         return upscalers.setup_optiscaler(env or {}, self.compat, self.prefix, version)
+ 
+-    def installed(self):
++    def installed(self, env=None):
+         with mock.patch.object(nightly, 'resolve', return_value=self.item), \
+                 mock.patch.object(nightly, 'prepare', side_effect=self.package):
+-            self.assertTrue(self.setup())
++            self.assertTrue(self.setup(env=env))
+ 
+     def snapshot(self):
+         return {str(path.relative_to(self.compat)): (os.readlink(path) if path.is_symlink()
+@@ -111,6 +111,50 @@ class OptiscalerTests(unittest.TestCase):
+         for alias in nightly.ALIASES:
+             self.assertEqual(os.readlink(self.destination / alias), 'OptiScaler.dll')
+ 
++    def test_custom_providers_copied_after_setup(self):
++        custom = self.root / 'custom-providers'
++        custom.mkdir()
++        (custom / 'helixsr.ini').write_text('provider')
++        (custom / 'OptiScaler').mkdir()
++        (custom / 'OptiScaler' / 'helixsr.dll').write_bytes(b'HLX')
++
++        self.installed(env={'PROTON_OPTISCALER_CUSTOM_DIR': str(custom)})
++
++        dest = self.destination / 'OptiScaler' / 'custom'
++        self.assertEqual((dest / 'helixsr.ini').read_text(), 'provider')
++        self.assertEqual((dest / 'OptiScaler' / 'helixsr.dll').read_bytes(), b'HLX')
++
++    def test_custom_providers_are_additive_and_idempotent(self):
++        custom = self.root / 'custom-providers'
++        custom.mkdir()
++        (custom / 'helixsr.ini').write_text('provider')
++
++        env = {'PROTON_OPTISCALER_CUSTOM_DIR': str(custom)}
++        self.installed(env=env)
++
++        dest = self.destination / 'OptiScaler' / 'custom'
++        (dest / 'user.ini').write_text('mine')
++        self.installed(env=env)
++
++        self.assertEqual((dest / 'helixsr.ini').read_text(), 'provider')
++        self.assertEqual((dest / 'user.ini').read_text(), 'mine')
++
++    def test_custom_providers_unset_is_a_noop(self):
++        self.installed()
++        self.assertFalse((self.destination / 'OptiScaler' / 'custom').exists())
++
++    def test_custom_providers_not_copied_when_optiscaler_disabled(self):
++        custom = self.root / 'custom-providers'
++        custom.mkdir()
++        (custom / 'helixsr.ini').write_text('provider')
++
++        with mock.patch.object(upscalers, 'check_optiscaler', return_value=False), \
++                mock.patch.object(upscalers, 'download_optiscaler'):
++            self.assertFalse(self.setup(env={
++                'PROTON_OPTISCALER_CUSTOM_DIR': str(custom),
++            }))
++        self.assertFalse((self.destination / 'OptiScaler' / 'custom').exists())
++
+     def dependency_files(self, section, files):
+         tracking = self.compat / 'upscaler_files'
+         records = json.loads(tracking.read_text()) if tracking.exists() else {}
+diff --git a/upscalers.py b/upscalers.py
+index 38b0af2..d8c6a05 100644
+--- a/upscalers.py
++++ b/upscalers.py
+@@ -307,6 +307,14 @@ def __setup_optiscaler(env, compat_dir, prefix_dir, version):
+         if updated != original:
+             nightly.atomic_write(ini, updated)
+ 
++    if enabled:
++        custom_dir = env.get('PROTON_OPTISCALER_CUSTOM_DIR', '')
++        if custom_dir and os.path.isdir(custom_dir):
++            destination = Path(prefix_dir) / nightly.ROOT / 'OptiScaler' / 'custom'
++            destination.mkdir(parents=True, exist_ok=True)
++            shutil.copytree(custom_dir, destination, dirs_exist_ok=True)
++            log.info(f'OptiScaler: copied custom providers from "{custom_dir}"')
++
+     return enabled
+ 
+ 
+-- 
+2.56.1
+
